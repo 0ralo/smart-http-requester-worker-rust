@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 #[derive(Serialize, Deserialize)]
-pub struct RabbitmqTask{
-    pub task_id: Uuid
+pub struct RabbitmqTask {
+    pub task_id: Uuid,
 }
 
 #[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]

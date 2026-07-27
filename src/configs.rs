@@ -1,10 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
-pub struct Settings{
+pub struct Settings {
     pub database: PostgresSettings,
     pub rabbitmq: RabbitmqSettings,
-    pub worker: Worker
+    pub worker: Worker,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -13,7 +13,7 @@ pub struct PostgresSettings {
     pub port: u16,
     pub database: String,
     pub user: String,
-    pub password: String
+    pub password: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -29,5 +29,3 @@ pub struct RabbitmqSettings {
 pub struct Worker {
     pub name: String,
 }
-
-

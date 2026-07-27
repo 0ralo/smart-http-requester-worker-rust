@@ -1,22 +1,22 @@
+use crate::configs::Settings;
+use crate::schemas::RabbitmqTask;
 use crate::schemas::Task;
-use anyhow::{bail, Context};
+use anyhow::{Context, bail};
 use config::Config;
-use lapin::{Channel, Connection, ConnectionProperties};
+use futures_util::stream::StreamExt;
 use lapin::options::{BasicAckOptions, BasicConsumeOptions, BasicNackOptions, BasicPublishOptions};
-use std::time::Duration;
 use lapin::types::FieldTable;
 use lapin::uri::{AMQPAuthority, AMQPQueryString, AMQPScheme, AMQPUri, AMQPUserInfo};
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use futures_util::stream::StreamExt;
+use lapin::{Channel, Connection, ConnectionProperties};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use serde_json::{Value};
+use serde_json::Value;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{ConnectOptions, Pool, Postgres};
-use tracing::{error, info, warn};
+use std::time::Duration;
 use tracing::log::LevelFilter;
-use tracing_subscriber::{fmt, EnvFilter};
+use tracing::{error, info, warn};
+use tracing_subscriber::{EnvFilter, fmt};
 use uuid::Uuid;
-use crate::configs::Settings;
-use crate::schemas::{RabbitmqTask};
 
 pub mod configs;
 mod schemas;
@@ -35,21 +35,17 @@ const RETRY_QUEUES: [&str; 7] = [
 
 fn config() -> anyhow::Result<Settings> {
     let settings = Config::builder()
-
         .set_default("redis.host", "127.0.0.1")?
         .set_default("redis.port", 6379)?
-
         .set_default("database.host", "127.0.0.1")?
         .set_default("database.port", 5432)?
         .set_default("database.database", "development")?
         .set_default("database.user", "dev")?
-
         .set_default("rabbitmq.host", "localhost")?
         .set_default("rabbitmq.port", 5672)?
         .set_default("rabbitmq.user", "guest")?
         .set_default("rabbitmq.password", "guest")?
         .set_default("rabbitmq.vhost", "")?
-
         .add_source(config::File::with_name("Settings"))
         .build()
         .context("Failed to build settings")?
@@ -95,12 +91,11 @@ async fn init_rmq(settings: &Settings) -> anyhow::Result<Connection> {
     Ok(rabbitmq)
 }
 
-#[tokio::main(worker_threads=4)]
+#[tokio::main(worker_threads = 4)]
 async fn main() -> anyhow::Result<()> {
     fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info"))
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .init();
     let settings = config()?;
@@ -144,7 +139,10 @@ async fn main() -> anyhow::Result<()> {
                     Err(e) => {
                         error!("Cannot process message: {:?}", e);
                         if let Err(nack_error) = delivery
-                            .nack(BasicNackOptions { requeue: true, ..Default::default() })
+                            .nack(BasicNackOptions {
+                                requeue: true,
+                                ..Default::default()
+                            })
                             .await
                         {
                             error!("Failed to nack message: {:?}", nack_error);
@@ -176,26 +174,47 @@ async fn send_to_retry_or_failed(
         let msg = payload.as_bytes();
 
         channel
-            .basic_publish(DLX_EXCHANGE.into(), queue.to_string().into(), BasicPublishOptions::default(), msg, Default::default())
+            .basic_publish(
+                DLX_EXCHANGE.into(),
+                queue.to_string().into(),
+                BasicPublishOptions::default(),
+                msg,
+                Default::default(),
+            )
             .await
             .context("Failed to publish to retry_queue")?;
 
-        info!("Task {} sent to retry queue: {} (attempt {}/{})",
-              task_id, queue, attempt_count + 1, max_attempts);
+        info!(
+            "Task {} sent to retry queue: {} (attempt {}/{})",
+            task_id,
+            queue,
+            attempt_count + 1,
+            max_attempts
+        );
     } else {
         let payload = serde_json::json!({
             "task_id": task_id,
             "error": error,
             "attempts": attempt_count
-        }).to_string();
+        })
+        .to_string();
 
         let msg = payload.as_bytes();
 
         channel
-            .basic_publish(DLX_EXCHANGE.into(), "failed".to_string().into(), BasicPublishOptions::default(), msg, Default::default())
+            .basic_publish(
+                DLX_EXCHANGE.into(),
+                "failed".to_string().into(),
+                BasicPublishOptions::default(),
+                msg,
+                Default::default(),
+            )
             .await?;
 
-        error!("Task {} sent to failed queue after {} attempts", task_id, attempt_count);
+        error!(
+            "Task {} sent to failed queue after {} attempts",
+            task_id, attempt_count
+        );
         bail!("Task is going to be dropped")
     }
 
@@ -208,11 +227,11 @@ async fn process_message(
     client: &reqwest::Client,
     message: &[u8],
 ) -> anyhow::Result<()> {
-    let data = std::str::from_utf8(message)
-        .context("Failed to convert message to string")?;
-    let task_o = serde_json::from_str::<RabbitmqTask>(data)
-        .context("Failed to deserialize task")?;
-    let mut tx = pool.begin()
+    let data = std::str::from_utf8(message).context("Failed to convert message to string")?;
+    let task_o =
+        serde_json::from_str::<RabbitmqTask>(data).context("Failed to deserialize task")?;
+    let mut tx = pool
+        .begin()
         .await
         .context("Failed to acquire transaction")?;
     let task = sqlx::query_as!(Task, "select id, url, method, headers, body, status, attempt_count, max_attempts, result from tasks where id = $1 for update skip locked", &task_o.task_id)
@@ -235,12 +254,23 @@ async fn process_message(
             info!("Task finished succesfully")
         }
         Err(e) => {
-            if let Err(e) = send_to_retry_or_failed(channel, &task_o.task_id, t.attempt_count + 1, t.max_attempts, e.to_string()).await {
+            if let Err(e) = send_to_retry_or_failed(
+                channel,
+                &task_o.task_id,
+                t.attempt_count + 1,
+                t.max_attempts,
+                e.to_string(),
+            )
+            .await
+            {
                 sqlx::query!("update tasks set updated_at=now(), status = 'failed', attempt_count = attempt_count + 1 where id = $1", &task_o.task_id)
                     .execute(&mut *tx)
                     .await
                     .context("Failed to update task in err section status=failed")?;
-                warn!("Failed to publish retry/failure message for task {}: {:?}", task_o.task_id, e);
+                warn!(
+                    "Failed to publish retry/failure message for task {}: {:?}",
+                    task_o.task_id, e
+                );
             } else {
                 sqlx::query!("update tasks set updated_at=now(), attempt_count = attempt_count + 1 where id = $1", &task_o.task_id)
                     .execute(&mut *tx)
@@ -250,13 +280,10 @@ async fn process_message(
             warn!("Task wasn't finished succesfully");
         }
     };
-    tx.commit()
-        .await
-        .context("Failed to commit transaction")?;
+    tx.commit().await.context("Failed to commit transaction")?;
     info!("Finished working on task");
     Ok(())
 }
-
 
 async fn make_request(
     client: &reqwest::Client,
@@ -273,7 +300,7 @@ async fn make_request(
         "PUT" => client.put(&url),
         "DELETE" => client.delete(&url),
         "PATCH" => client.patch(&url),
-        _ => bail!("Method not found")
+        _ => bail!("Method not found"),
     };
     builder = match headers {
         Ok(headers) => builder.headers(headers),
@@ -287,10 +314,7 @@ async fn make_request(
     } else {
         builder
     };
-    let response = builder
-        .send()
-        .await
-        .context("Failed to send request")?;
+    let response = builder.send().await.context("Failed to send request")?;
     let response = response
         .error_for_status()
         .context("Failed to get response")?;
