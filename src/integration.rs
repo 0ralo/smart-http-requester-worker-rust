@@ -1,3 +1,4 @@
+//! Запускаются явно, только на отдельной БД и пустом vhost с очередями API.
 use super::*;
 use anyhow::ensure;
 use lapin::{BasicProperties, Connection, ConnectionProperties, options::BasicPublishOptions};

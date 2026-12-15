@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tasks\n         SET status = 'failed', updated_at = timezone('UTC', NOW()),\n             result = jsonb_build_object('error', 'attempt limit reached')\n         WHERE id = $1 AND status = 'pending' AND attempt_count >= max_attempts",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3af2477ad1b146769b7928e6d843d1f1af1c10fca6813d74b914a4330254dd2c"
+}

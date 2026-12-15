@@ -41,22 +41,24 @@ impl fmt::Display for Blocked {
 impl Error for Blocked {}
 
 fn allowed(ip: IpAddr) -> bool {
-    let ip = ip.to_canonical();
-    if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() {
+    use ipnet::IpNet;
+    use std::sync::LazyLock;
+    static BLOCKED: LazyLock<Vec<IpNet>> = LazyLock::new(|| {
+        include_str!("denied_networks.txt")
+            .split_whitespace()
+            .map(|cidr| cidr.parse().expect("invalid embedded network"))
+            .collect()
+    });
+    if let IpAddr::V6(v6) = ip
+        && v6.segments()[0] & 0xe000 != 0x2000
+    {
         return false;
     }
-    match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, ..] = v4.octets();
-            !(v4.is_private()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || (a == 100 && (64..128).contains(&b)))
-        }
-        IpAddr::V6(v6) => !v6.is_unique_local() && !v6.is_unicast_link_local(),
-    }
+    !BLOCKED.iter().any(|net| net.contains(&ip))
 }
 
+// Разрешаем имя один раз и передаём коннектору только проверенные адреса.
+// Исходное имя остаётся в URL для Host и TLS SNI.
 struct PublicDns;
 impl Resolve for PublicDns {
     fn resolve(&self, name: Name) -> Resolving {
@@ -92,6 +94,7 @@ fn destination(raw: &str) -> Result<Url, Failure> {
     let host = url
         .host_str()
         .ok_or_else(|| Failure::permanent("invalid URL"))?;
+    // IP-литералы обходят DNS-резолвер, поэтому проверяем их отдельно.
     let literal = host.trim_matches(['[', ']']);
     if let Ok(ip) = literal.parse::<IpAddr>()
         && !allowed(ip)
@@ -154,6 +157,7 @@ pub async fn execute(client: &Client, task: &Task) -> Result<String, Failure> {
         return Err(status_failure(response.status().as_u16()));
     }
 
+    // Не буферизуем весь ответ до проверки лимита.
     let mut data = Vec::new();
     while let Some(chunk) = response
         .chunk()
@@ -189,11 +193,18 @@ mod tests {
             "http://169.254.1.2/",
             "http://[fd00::1]/",
             "http://[fe80::1]/",
+            "http://168.63.129.16/",
+            "http://192.0.2.1/",
+            "http://[64:ff9b::1]/",
+            "http://[2002::1]/",
+            "http://[3fff::1]/",
             "file:///tmp/x",
         ] {
             assert!(destination(url).is_err(), "{url}");
         }
         assert!(destination("https://example.org").is_ok());
+        assert!(allowed("1.1.1.1".parse().unwrap()));
+        assert!(allowed("2606:4700:4700::1111".parse().unwrap()));
     }
 
     #[tokio::test]

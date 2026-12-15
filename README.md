@@ -6,15 +6,15 @@ The Rust worker for [Smart HTTP Requester](https://github.com/0ralo/smart-http-r
 
 ## Prerequisites
 
-1. Apply migrations `0001` through `0004` from the main project. This version requires no additional migrations.
-2. Run the Python API's RabbitMQ initialization routine. It creates `tasks.exchange`, `tasks.queue`, `tasks.dlx`, and seven retry queues with message expiration (TTL).
+1. Apply Python migrations `0001` through `0006` in order for a new deployment. For an existing database, follow the API upgrade guide.
+2. Start the Python relay with `python -m outbox` or run the API in embedded mode. It declares the main queue, seven retry queues and the terminal queue.
 3. Point the API and both workers at the same PostgreSQL database and RabbitMQ virtual host (vhost). The worker needs permission to consume from `tasks.queue`, publish to `tasks.dlx`, declare `tasks.dlq`, and bind it to the exchange.
 
 ### Upgrading an existing deployment
 
 1. Pause task creation. Let the old workers drain the main queue and all retry queues.
 2. Review tasks still in `running` or `BEFORE RMQ`, then stop all old workers.
-3. Deploy the updated workers and resume task creation. Upgrade any Go instances that already use atomic claims as well.
+3. Apply any outstanding migrations. Start the relay and updated consumers together before resuming submissions.
 
 Two changes matter during an upgrade.
 
@@ -77,11 +77,11 @@ The API sends only the task ID for the first attempt. Each retry includes `expec
 | Timeouts | 30 seconds for the request, including up to 10 seconds to connect |
 | Successful responses | Up to 4 MiB of UTF-8 text with no NUL bytes |
 | Retry policy | GET, PUT, and DELETE can retry after network or read errors, HTTP 408, HTTP 429, or 5xx responses. |
-| Attempt limit | The initial attempt counts toward `max_attempts`. A limit below 1 fails the task before any HTTP request. |
+| Attempt limit | The initial attempt counts toward `max_attempts`. The updated API and database require 1–20. |
 
 The worker never schedules automatic retries for POST or PATCH. The remote service may have completed the operation even if the response was lost. Safe retries for these methods require the receiving service to support idempotency.
 
-The client disables automatic redirects and ignores proxy settings from the environment. It blocks loopback, private, and link-local addresses as well as the shared address range `100.64.0.0/10`. If external users supply URLs, also restrict outbound traffic at the network level.
+The client disables automatic redirects, ignores environment proxies and checks destination IPs before connecting. The worker embeds the same denied networks as the bundled Python service, with IPv6 limited to `2000::/3` minus the exclusions. Keep all copies synchronized when changing network policy. Configure egress rules independently.
 
 ## RabbitMQ routing
 
@@ -98,11 +98,11 @@ Messages in `tasks.dlq` contain the JSON fields `task_id`, `attempts`, and `erro
 
 ## Recovery and shutdown
 
-- **Early delivery.** The API may publish a message before the row is visible or before its status changes from `BEFORE RMQ` to `pending`. The worker checks again with delays totaling 6.35 seconds. If the task is still unavailable, the message goes to `tasks.dlq`.
+- **Legacy deliveries.** The current Python outbox only publishes committed rows. For an older producer the worker still waits up to 6.35 seconds for a missing row or a `BEFORE RMQ` transition before routing the message to `tasks.dlq`.
 - **Interrupted attempts.** If a process stops after a database update but before ACK, redelivery can restore a missing retry or failure notification. On a matching redelivery, the worker treats a `running` attempt older than 60 seconds as interrupted. GET, PUT, and DELETE can retry within the attempt limit. For POST and PATCH, the worker records `failed` and reports that the remote outcome is unknown.
 - **Shutdown.** Each instance allows up to five unacknowledged deliveries. On Unix, SIGINT or SIGTERM stops intake and gives active handlers up to 50 seconds to finish. Allow at least one minute for container shutdown. Configure a restart policy because the process exits with an error if it loses its RabbitMQ connection.
 
-**Delivery guarantees.** PostgreSQL makes the row claim atomic. HTTP requests, database updates, and RabbitMQ publications happen separately, so duplicate messages and repeated external actions remain possible. Recovery depends on redelivery. There is no transactional outbox or background scan for stalled tasks. A lost message can leave a task in `running` indefinitely.
+**Delivery guarantees.** The database claim is atomic. The Python relay publishes committed tasks, scans for interrupted attempts older than 90 seconds and supplies backup retries if the normal TTL path fails. Duplicate messages remain possible. HTTP effects are outside the database transaction.
 
 ## Tests
 
@@ -114,7 +114,7 @@ SQLX_OFFLINE=true cargo clippy --locked --all-targets --all-features -- -D warni
 SQLX_OFFLINE=true cargo test --locked
 ```
 
-For the full suite, set `TEST_DATABASE_URL` and `TEST_RMQ_URL`. Use a dedicated test database with the migrations applied and an empty RabbitMQ vhost with the API topology and no other consumers. For Lapin's default vhost, end the AMQP URI with `/%2f`. The integration tests create and delete their own database rows and consume messages from `tasks.queue`.
+For the full suite, set `TEST_DATABASE_URL` and `TEST_RMQ_URL`. Use a dedicated test database with the migrations applied and an empty RabbitMQ vhost with the API topology and no other consumers. For Lapin's default vhost, end the AMQP URI with `/%2f`. The integration tests create and delete their own database rows and consume messages from `tasks.queue`. Stop all consumers and the Python relay before running this suite.
 
 ```sh
 SQLX_OFFLINE=true cargo test --locked -- --include-ignored --test-threads=1

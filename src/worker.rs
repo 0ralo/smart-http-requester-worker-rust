@@ -47,7 +47,6 @@ impl Worker {
             .await;
         }
 
-        // Python может опубликовать ID до фиксации pending или всего пакета.
         let mut delay_ms = 50;
         loop {
             if let Some(task) = db::claim(&self.pool, msg).await? {

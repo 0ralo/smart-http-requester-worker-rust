@@ -20,7 +20,9 @@ pub async fn connect(cfg: &PostgresSettings) -> Result<PgPool> {
         .await
 }
 
-
+// В текущей схеме updated_at — TIMESTAMP без зоны. Оба воркера записывают и сравнивают UTC.
+// Этот UPDATE без внешней транзакции завершается до отправки HTTP.
+// Только обработчик, получивший Some(Task), имеет право выполнить запрос.
 pub async fn claim(pool: &PgPool, msg: Message) -> Result<Option<Task>> {
     sqlx::query_as!(
         Task,
@@ -50,6 +52,7 @@ pub async fn state(pool: &PgPool, id: Uuid) -> Result<Option<State>> {
     .await
 }
 
+// Ноль обновлённых строк означает, что попытка уже потеряла право на запись.
 pub async fn complete(pool: &PgPool, task: &Task, body: &str) -> Result<bool> {
     let result = sqlx::query!(
         "UPDATE tasks
@@ -88,6 +91,7 @@ pub async fn fail(
     .await
 }
 
+// Обрабатывает старые записи и max_attempts <= 0 без HTTP.
 pub async fn fail_exhausted(pool: &PgPool, id: Uuid) -> Result<bool> {
     let result = sqlx::query!(
         "UPDATE tasks

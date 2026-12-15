@@ -43,6 +43,7 @@ async fn main() -> Result<()> {
     let (_channel, consumer) = rmq::subscribe(&broker, &cfg.worker.name, CONCURRENCY).await?;
     info!(concurrency = CONCURRENCY, "listening on tasks.queue");
     let result = consume(worker, consumer, shutdown()).await;
+    // Доставки, которые остались неподтверждёнными, вернутся в очередь.
     let closed = timeout(Duration::from_secs(5), broker.close(200, "stopping".into())).await;
     result?;
     closed.context("broker close timed out")??;

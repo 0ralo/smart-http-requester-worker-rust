@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tasks\n         SET status = 'done', updated_at = timezone('UTC', NOW()),\n             result = jsonb_build_object('result', $3::text)\n         WHERE id = $1 AND status = 'running' AND attempt_count = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "40c121e4e988a81c7c715eaa33499e3fa690a62f8e8dc34901d31a7d6dccd423"
+}
