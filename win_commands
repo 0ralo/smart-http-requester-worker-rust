@@ -1,0 +1,17 @@
+rustup toolchain install 1.96.0 --profile minimal --component clippy,rustfmt
+cargo +stable install cargo-audit --version 0.23.0 --locked
+
+$env:SQLX_OFFLINE = "true"
+$env:RUST_BACKTRACE = "1"
+
+cargo +1.96.0 fmt --all -- --check
+cargo +1.96.0 clippy --locked --all-targets --all-features -- -D warnings
+
+cargo +1.96.0 fmt --all
+cargo +1.96.0 clippy --fix --all-targets --all-features
+
+cargo +stable audit
+
+cargo +1.96.0 test --locked --all-features
+
+cargo +1.96.0 test --locked --all-features -- --nocapture
